@@ -5,14 +5,16 @@
 // está siempre encendido. Todo se guarda primero en el celular (datos y fotos, en IndexedDB); al «Enviar», las fotos
 // y el reporte suben al buzón (si no hay señal, quedan «En espera de envío» y salen solas cuando la haya). El PC los
 // recoge cuando se enciende, los revisa con las mismas reglas (reglas-formulario.js) y publica el estado en el buzón.
-import { validarFormulario, consolidado, erroresFotos, uid as uidSeguro } from './reglas-formulario.js';
+import { validarFormulario, consolidado, erroresFotos, uid as uidSeguro, lineaActividad, MAX_ACOMPANANTES } from './reglas-formulario.js';
 import { BUZON } from './config-formulario.js';
-import { constanciaPDF, nombreConstancia } from './constancia-pdf.js';
+import { constanciaPDF, nombreConstancia, hora12 } from './constancia-pdf.js';
+// Horas en pantalla con a. m. / p. m. («07:00» → «7:00 a. m.»); un texto que no es hora se deja igual.
+const ampm = (t) => (/^\d{1,2}:\d{2}/.test(String(t || '')) ? hora12(t) : String(t || ''));
 
 // ===== LÓGICA PURA (sin pantalla ni almacenamiento): la prueba test/formulario-celular.test.js =====
 // Va dentro de formulario.js (y no en un archivo aparte) para que la publicación y la caché del celular no cambien.
 // Versión visible en el pie. Debe coincidir con CACHE de sw.js ('ivc-formulario-' + VERSION): súbalas juntas.
-const VERSION = 'v15';
+const VERSION = 'v16';
 // Nombre del archivo de una foto compartida a WhatsApp: «ID71562-actividad1-1.jpg» (letras, números, _ y -).
 function nombreArchivoCompartir(prefijo, i, tipo = '') {
   const limpio = String(prefijo || '').replace(/[^\w-]/g, '') || 'foto';
@@ -569,8 +571,8 @@ function texto(obj, campo, etiqueta, { tipo = 'text', placeholder, obligatorio =
     : h('input', { type: tipo, value: obj[campo] ?? '', placeholder, oninput: set, ...extra });
   return h('label', { class: area ? 'ancho' : '' }, obligatorio ? req(etiqueta) : etiqueta, input);
 }
-function seleccion(obj, campo, etiqueta, opciones) {
-  return h('label', {}, req(etiqueta), h('select', { onchange: (e) => { obj[campo] = e.target.value; cambio(); } },
+function seleccion(obj, campo, etiqueta, opciones, { alCambiar } = {}) {
+  return h('label', {}, req(etiqueta), h('select', { onchange: (e) => { obj[campo] = e.target.value; cambio(); alCambiar?.(); } },
     h('option', { value: '' }, 'Seleccione…'), opciones.map((o) => h('option', { value: o, selected: obj[campo] === o }, o))));
 }
 // Sí / No. Al pasar a «No» se limpian los datos que dependen de la respuesta (regla de la especificación).
@@ -584,12 +586,13 @@ function siNo(obj, campo, etiqueta, { limpiar = [], alCambiar } = {}) {
     } }), t);
   return h('fieldset', { class: 'sino' }, h('legend', {}, req(etiqueta)), op('si', 'Sí'), op('no', 'No'));
 }
-function multiple(obj, campo, etiqueta, opciones, { etiquetaDe = (o) => o, valorDe = (o) => o, obligatorio = true } = {}) {
+function multiple(obj, campo, etiqueta, opciones, { etiquetaDe = (o) => o, valorDe = (o) => o, obligatorio = true, maximo = Infinity } = {}) {
   const sel = new Set(obj[campo] || []);
   return h('fieldset', { class: 'multiple' }, h('legend', {}, obligatorio ? req(etiqueta) : etiqueta),
     opciones.map((o) => h('label', { class: `opcion${sel.has(valorDe(o)) ? ' marcada' : ''}` },
       h('input', { type: 'checkbox', checked: sel.has(valorDe(o)), onchange: (e) => {
         const s = new Set(obj[campo] || []);
+        if (e.target.checked && s.size >= maximo) { e.target.checked = false; aviso(`Puede marcar hasta ${maximo}.`, true); return; }
         if (e.target.checked) s.add(valorDe(o)); else s.delete(valorDe(o));
         obj[campo] = [...s]; e.target.parentElement.classList.toggle('marcada', e.target.checked); cambio();
       } }), etiquetaDe(o))));
@@ -704,6 +707,28 @@ function bloqueFotos({ actividad = null, cierre = false, max, min = null, titulo
 const PASOS = ['Datos generales', 'Actividades', 'Cierre', 'Vista previa'];
 const d = () => f.datos;
 
+// Operativo de pólvora: SOLO para las actividades de IVC pólvora del Cronograma (la gestora no lo puede marcar a mano).
+// Se reconoce por la actividad desde la que abrió el reporte («Reportar esta actividad») o por el ID del operativo.
+// Son los datos del «Reporte diario pólvora» que coordinación envía a la Secretaría de Gobierno.
+const ES_POLVORA = (a) => /p[oó]lvora/i.test(`${a?.descripcion || ''} ${a?.tipologia || ''}`);
+function actividadPolvora(g) {
+  const id = String(g.id_operativo || '').trim();
+  return (leerJSON(`ivc_programadas_${yo?.id}`) || []).some((a) => ES_POLVORA(a) && ((g._crono && a.clave === g._crono) || (id && String(a.id || '').trim() === id)));
+}
+function marcarPolvora(g) {
+  if (g && g.polvora !== 'si' && puedeEditar() && actividadPolvora(g)) { g.polvora = 'si'; cambio(); }
+}
+function bloquePolvora(g) {
+  if (g.polvora !== 'si') return null;
+  return h('div', { class: 'panel suave polvora marcada' },
+    h('h3', {}, '🎆 IVC de pólvora'),
+    h('p', { class: 'nota' }, 'Esta actividad del Cronograma es de pólvora: complete estos datos para el reporte diario de la Secretaría de Gobierno.'),
+    h('div', { class: 'rejilla' },
+      texto(g, 'polvora_kg', 'Cantidad de pólvora incautada (kg)', { placeholder: '0 si no hubo incautación', extra: { inputmode: 'decimal', autocomplete: 'off' } }),
+      texto(g, 'licor', 'Cantidad de licor adulterado incautado', { obligatorio: false, placeholder: 'Ej.: 0, o 12 botellas' }),
+      texto(g, 'barrio', 'Barrio(s)', { obligatorio: false, placeholder: 'Ej.: Santa Bárbara, Cedritos' }),
+      texto(g, 'polvora_productos', 'Descripción de los productos pirotécnicos incautados', { area: true, obligatorio: false, placeholder: 'Tipo y cantidad (ej.: 40 voladores, 3 cajas de tortas). Déjelo vacío si no hubo incautación.' })));
+}
 function pasoGeneral() {
   const g = d().general;
   const nodos = [
@@ -713,8 +738,14 @@ function pasoGeneral() {
       texto(g, 'fecha', 'Fecha', { tipo: 'date' }),
       texto(g, 'hora_inicio', 'Hora de inicio', { tipo: 'time' }),
       seleccion(g, 'abogado', 'Primer responsable — abogado', cat.abogados),
-      seleccion(g, 'gestora', 'Segundo responsable — gestora', cat.gestoras)),
+      seleccion(g, 'gestora', 'Segundo responsable — gestora', cat.gestoras, { alCambiar: () => {
+        g.acompanantes = (g.acompanantes || []).filter((x) => x !== g.gestora); pintar();
+      } })),
+    multiple(g, 'acompanantes', `Otro(s) gestor(es) que acompañaron (opcional, hasta ${MAX_ACOMPANANTES})`, (cat.gestoras || []).filter((x) => x !== g.gestora),
+      { obligatorio: false, maximo: MAX_ACOMPANANTES }),
+    h('p', { class: 'nota' }, 'Cada gestor que marque aquí recibe su propia constancia de asistencia en su usuario, cuando el aplicativo recibe este reporte.'),
     multiple(g, 'entidades', 'Acompañamiento (puede marcar varias)', cat.entidades),
+    bloquePolvora(g),
   ];
   if (f.tipo === 'cerros') {
     const buscar = h('input', { type: 'search', placeholder: 'Buscar polígono por código o nombre…', oninput: (e) => {
@@ -813,7 +844,7 @@ function textoActividadWhatsApp(a, n) {
     '🏪 *ACTIVIDAD IVC – ESTABLECIMIENTOS DE COMERCIO*', `🆔 *ID:* ${g.id_operativo || '—'} · Actividad ${n}`, `📅 *Fecha:* ${fecha}`,
     `🏪 *Establecimiento:* ${a.nombre || '—'}`, `🏷️ *Tipo:* ${a.tipo_establecimiento || '—'}`, `📌 *Tipología:* ${a.tipologia || '—'}`,
     `📍 *Dirección:* ${a.direccion || '—'}`, `📍 *Zona:* ${a.zona || '—'}`,
-    [g.abogado, g.gestora].some(Boolean) ? `👤 *Responsables:* ${[g.abogado, g.gestora].filter(Boolean).join(' · ')}` : null,
+    [g.abogado, g.gestora, ...(g.acompanantes || [])].some(Boolean) ? `👤 *Responsables:* ${[g.abogado, g.gestora, ...(g.acompanantes || [])].filter(Boolean).join(' · ')}` : null,
     (g.entidades || []).length ? `👥 *Acompañamiento:* ${g.entidades.join(', ')}` : null,
     `📄 *Documentos (art. 87):* ${(a.documentos || []).join(', ') || 'Ninguno reportado'}`,
     `⚖️ *Medidas correctivas:* ${a.medidas === 'si' ? 'Sí' : 'No'}`,
@@ -942,14 +973,15 @@ function pasoVista(cont) {
     f.error ? h('p', { class: 'chip error' }, `El último envío no se pudo completar: ${f.error}`) : null,
     corrigiendo && f.observaciones ? h('p', { class: 'chip error' }, `Motivo: ${f.observaciones}`) : null,
     h('div', { class: 'panel' }, h('h3', {}, 'Datos generales'),
-      h('dl', { class: 'resumen' }, [['Tipo', f.tipoNombre], ['ID', g.id_operativo], ['Fecha', g.fecha], ['Hora de inicio', g.hora_inicio], ['Primer responsable', g.abogado],
-        ['Segundo responsable', g.gestora], ['Acompañamiento', (g.entidades || []).join(', ')], ...(f.tipo === 'cerros' ? [['Polígonos', (g.poligonos || []).join(', ')]] : [])]
+      h('dl', { class: 'resumen' }, [['Tipo', f.tipoNombre], ['ID', g.id_operativo], ['Fecha', g.fecha], ['Hora de inicio', ampm(g.hora_inicio)], ['Primer responsable', g.abogado],
+        ['Segundo responsable', g.gestora], ['Otro(s) gestor(es) que acompañaron', (g.acompanantes || []).join(', ') || 'Ninguno'], ['Acompañamiento', (g.entidades || []).join(', ')],
+        ...(g.polvora === 'si' ? [['🎆 Pólvora incautada (kg)', g.polvora_kg || '—'], ['Productos pirotécnicos', g.polvora_productos || 'Ninguno'], ['Licor adulterado', g.licor || '0'], ['Barrio(s)', g.barrio || '—']] : []), ...(f.tipo === 'cerros' ? [['Polígonos', (g.poligonos || []).join(', ')]] : [])]
         .map(([k, v]) => [h('dt', {}, k), h('dd', {}, v || '—')]))),
     h('div', { class: 'panel' }, h('h3', {}, `Actividades (${d().actividades.length})`),
       h('ol', {}, d().actividades.map((a) => h('li', {}, a.nombre || a.tramo || (a.poligonos || []).join(', ') || 'Sin nombre', ` · 📷 ${fotosDe(a)}`)))),
     h('div', { class: 'panel' }, h('h3', {}, 'Consolidado (calculado del detalle)'),
       h('dl', { class: 'resumen' }, Object.entries(r.consolidado).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]))),
-    h('div', { class: 'panel' }, h('h3', {}, 'Cierre'), h('p', {}, `Hora de finalización: ${d().cierre.hora_fin || '—'}`), h('p', {}, d().cierre.resumen || '—'),
+    h('div', { class: 'panel' }, h('h3', {}, 'Cierre'), h('p', {}, `Hora de finalización: ${ampm(d().cierre.hora_fin) || '—'}`), h('p', {}, d().cierre.resumen || '—'),
       h('p', {}, `Fotografía de cierre: ${f.fotos.some((x) => x.es_cierre) ? '✓ adjunta' : 'falta'}`)),
     enCelular ? h('p', { class: 'nota' }, `📱 ${enCelular} foto(s) están guardadas en el celular y se subirán al enviar.`) : null,
     puedeEditar() ? h('div', { class: 'acciones enviar' }, h('button', { type: 'button', class: 'principal grande', disabled: r.errores.length > 0, onclick: enviar },
@@ -1052,11 +1084,6 @@ async function jpegParaPDF(blob) {
     return b;
   } catch { return null; }
 }
-function lineaActividad(tipo, a) {
-  if (tipo === 'establecimientos') return [a.nombre, a.direccion].filter(Boolean).join(' · ');
-  if (tipo === 'espacio') return [a.tramo, a.vendedores?.length ? `${a.vendedores.length} vendedor(es)` : null].filter(Boolean).join(' · ');
-  return [(a.poligonos || []).join(', '), a.observaciones].filter(Boolean).join(' · ');
-}
 // Toma del reporte enviado lo que va en la constancia y lo guarda aparte. Devuelve la constancia (o null).
 // Hay constancia en cuanto la gestora pulsa «Enviar»: ya llegó al buzón, ya se revisó o quedó en espera por la señal.
 const tieneConstancia = (r) => Boolean(r && (r.enviadoEn || r.enEspera || !r.editable));
@@ -1139,8 +1166,9 @@ async function panelConstancias(locales) {
       h('div', { class: 'constancia-dia' }, h('b', {}, String(Number(fe.slice(8, 10)))), h('span', {}, MESES_TXT[Number(fe.slice(5, 7)) - 1].slice(0, 3).toLowerCase())),
       h('div', { class: 'constancia-info' },
         h('b', {}, `${ICONO_TIPO[c.tipo] || '📋'} ${c.tipoNombre || 'Operativo'}`),
-        h('div', { class: 'nota' }, `ID ${c.general?.id_operativo || '—'} · ⏰ ${[c.general?.hora_inicio, c.cierre?.hora_fin].filter(Boolean).join(' – ') || 'sin hora'}`),
-        h('div', { class: 'nota' }, `⚖️ ${c.general?.abogado || 'Abogado(a) sin informar'}`)),
+        h('div', { class: 'nota' }, `ID ${c.general?.id_operativo || '—'} · ⏰ ${[c.general?.hora_inicio, c.cierre?.hora_fin].filter(Boolean).map(ampm).join(' – ') || 'sin hora'}`),
+        h('div', { class: 'nota' }, `⚖️ ${c.general?.abogado || 'Abogado(a) sin informar'}`),
+        c.acompanante ? h('div', { class: 'nota' }, `👥 Acompañó · reporte de ${c.registradoPor || 'otro gestor'}`) : null),
       botonConstancia(c.lid, '📄 PDF'));
   };
   const resumenTipos = (cs) => Object.entries(cs.reduce((m, c) => ({ ...m, [c.tipo]: (m[c.tipo] || 0) + 1 }), {}))
@@ -1159,6 +1187,7 @@ async function panelConstancias(locales) {
 
 function pintar() {
   if (!f) return;
+  marcarPolvora(f.datos?.general);
   const y = window.scrollY;
   const cont = h('div', { class: 'paso' });
   const cuerpo = [pasoGeneral, pasoActividades, pasoCierre][paso];
@@ -1228,9 +1257,34 @@ async function nuevoReporte(t, general = null) {
 // Si coordinación lo devuelve (o no se pudo procesar), vuelve a ser editable en el celular para corregirlo y reenviarlo.
 // Ya confirmado o rechazado, la copia del celular (datos y fotos) se borra para liberar espacio.
 // (FINALES, CORREGIR y decidirEstado están en la lógica pura, al comienzo.)
+// Operativos en los que otro gestor marcó a esta persona como acompañante: el PC publica los datos de la constancia
+// (con la foto de cierre solo los primeros días). Se guardan aquí como constancias propias («ac-…»).
+const ES_ACOMPANANTE = (lid) => String(lid || '').startsWith('ac-');
+const DIAS_ACOMPANANTE = 55; // el PC publica las de los últimos 62 días; las más viejas no se tocan
+async function aplicarAcompanante(lista) {
+  const vistas = new Set();
+  for (const e of lista) {
+    if (!e?.constancia || !ES_ACOMPANANTE(e.lid)) continue;
+    vistas.add(e.lid);
+    const previa = await C.una(e.lid).catch(() => null);
+    let jpeg = previa?.jpeg || null;
+    if (e.constancia.jpeg64 && !jpeg) {
+      try { jpeg = new Blob([Uint8Array.from(atob(e.constancia.jpeg64), (ch) => ch.charCodeAt(0))], { type: 'image/jpeg' }); } catch { jpeg = null; }
+    }
+    const { jpeg64, ...datos } = e.constancia;
+    const enviado = Number(datos.enviadoEn) || Date.now();
+    await C.poner({ ...datos, lid: e.lid, usuarioId: yo.id, acompanante: true, enviadoEn: enviado, orden: enviado, firmadoEn: enviado,
+      conFoto: Boolean(jpeg) || Boolean(datos.conFoto), jpeg });
+  }
+  // Ya no figura como acompañante (el reporte se corrigió): su constancia sale del celular.
+  const limite = Date.now() - DIAS_ACOMPANANTE * 86_400_000;
+  for (const c of await C.todas(yo.id)) if (c.acompanante && !vistas.has(c.lid) && (c.enviadoEn || 0) > limite) await C.quitar(c.lid);
+}
 async function aplicarEstados(estados) {
   if (!Array.isArray(estados)) return;
+  await aplicarAcompanante(estados).catch(() => {});
   for (const e of estados) {
+    if (ES_ACOMPANANTE(e?.lid) && e.estado !== 'Eliminado') continue;
     // Coordinación eliminó el reporte (p. ej. una prueba): su constancia de asistencia también sale del celular.
     if (e?.estado === 'Eliminado' && e.lid) await C.quitar(e.lid).catch(() => {});
     const r = await L.reporte(e.lid);
@@ -1285,7 +1339,7 @@ function generalDesdeCronograma(a) {
     id_operativo: a.id || '', fecha: a.fecha || '', hora_inicio: /^\d{2}:\d{2}$/.test(a.hora || '') ? a.hora : '',
     abogado: cat.abogados.find((x) => (a.responsables || []).some((r) => mismaPersona(x, r))) || '',
     gestora: cat.gestoras.find((x) => mismaPersona(x, yo.nombre)) || cat.gestoras.find((x) => x === yo.nombre) || '',
-    entidades, _crono: a.clave,
+    entidades, _crono: a.clave, ...(ES_POLVORA(a) ? { polvora: 'si' } : {}),
   };
 }
 function panelProgramadas(locales) {
@@ -1301,7 +1355,7 @@ function panelProgramadas(locales) {
       const local = enCelular(a);
       const t = tipo && cat.tipos.find((x) => x.clave === tipo);
       return h('div', { class: `programada ${a.estado === 'Sin reporte' ? 'atrasada' : ''}` },
-        h('div', {}, h('b', {}, `${cuando(a.fecha)} · ${a.hora || ''} · ${a.tipo}`), a.estado === 'Sin reporte' ? [' ', chip('Sin reporte')] : null,
+        h('div', {}, h('b', {}, `${cuando(a.fecha)} · ${ampm(a.hora) || 'Hora sin definir'} · ${a.tipo}`), a.estado === 'Sin reporte' ? [' ', chip('Sin reporte')] : null,
           a.descripcion ? h('div', {}, a.descripcion) : null,
           a.punto ? h('div', { class: 'nota' }, `📍 ${a.punto}`) : null,
           a.responsables?.length ? h('div', { class: 'nota' }, `⚖️ ${a.responsables.join(', ')}`) : null),
@@ -1335,7 +1389,7 @@ function textoActividadLocal(tipo, g, a, n, fotos, nota) {
     lineas.push(`🗺️ *Polígonos:* ${(a.poligonos || []).join(', ') || '—'}`, `⚖️ *Medidas correctivas:* ${a.medidas === 'si' ? a.cantidad_medidas : 'No'}`,
       `⛔ *Suspensiones:* ${a.suspensiones === 'si' ? a.cantidad_suspensiones : 'No'}`);
   }
-  lineas.push([g.abogado, g.gestora].some(Boolean) ? `👤 *Responsables:* ${[g.abogado, g.gestora].filter(Boolean).join(' · ')}` : null,
+  lineas.push([g.abogado, g.gestora, ...(g.acompanantes || [])].some(Boolean) ? `👤 *Responsables:* ${[g.abogado, g.gestora, ...(g.acompanantes || [])].filter(Boolean).join(' · ')}` : null,
     (g.entidades || []).length ? `👥 *Acompañamiento:* ${g.entidades.join(', ')}` : null,
     a.observaciones ? `🔎 *Observaciones:* ${a.observaciones}` : null, fotos ? `📷 *Registro fotográfico:* ${fotos} foto(s)` : null, nota);
   return lineas.filter((x) => x !== null && x !== undefined).join('\n');
@@ -1352,8 +1406,8 @@ async function verWhatsApp(lid) {
   const acts = r.datos.actividades || [];
   const c = consolidado(r.tipo, validarFormulario(r.tipo, r.datos, cat).actividades);
   const resumen = [`🏁 *OPERATIVO ${idTxt} – ${String(r.tipoNombre || '').toUpperCase()}*`, `📅 *Fecha:* ${g.fecha ? g.fecha.split('-').reverse().join('/') : '—'}`,
-    `⏰ *Horario:* ${[g.hora_inicio, r.datos.cierre?.hora_fin].filter(Boolean).join(' – ') || '—'}`,
-    `👤 *Responsables:* ${[g.abogado, g.gestora].filter(Boolean).join(' · ') || '—'}`, (g.entidades || []).length ? `👥 *Acompañamiento:* ${g.entidades.join(', ')}` : null,
+    `⏰ *Horario:* ${[g.hora_inicio, r.datos.cierre?.hora_fin].filter(Boolean).map(ampm).join(' – ') || '—'}`,
+    `👤 *Responsables:* ${[g.abogado, g.gestora, ...(g.acompanantes || [])].filter(Boolean).join(' · ') || '—'}`, (g.entidades || []).length ? `👥 *Acompañamiento:* ${g.entidades.join(', ')}` : null,
     '', `📋 *Actividades (${acts.length}):*`, ...acts.map((a, i) => `• ${i + 1}. ${a.nombre || a.tramo || (a.poligonos || []).join(', ') || ''}`), '',
     ...Object.entries(c).map(([k, v]) => `• ${k}: ${v}`), r.datos.cierre?.resumen ? `\n📝 *Cierre:* ${r.datos.cierre.resumen}` : null, nota].filter((x) => x !== null).join('\n');
   const fechaTxt = g.fecha ? g.fecha.split('-').reverse().join('/') : '';
@@ -1407,7 +1461,7 @@ async function inicio({ retomar = false } = {}) {
   const enCelular = new Set(locales.map((r) => r.lid));
   // Reportes que ya no están en este celular (confirmados, rechazados o hechos en otro equipo): solo se muestra su estado.
   const descartados = new Set(leerJSON(`ivc_descartados_${yo.id}`) || []);
-  const otros = (leerJSON(`ivc_estados_${yo.id}`) || []).filter((e) => !enCelular.has(e.lid) && !descartados.has(e.lid) && e.estado !== 'Eliminado').slice(0, 30);
+  const otros = (leerJSON(`ivc_estados_${yo.id}`) || []).filter((e) => !enCelular.has(e.lid) && !descartados.has(e.lid) && e.estado !== 'Eliminado' && !ES_ACOMPANANTE(e.lid)).slice(0, 30);
   const nuevo = h('div', { class: 'panel' }, h('h2', {}, 'Nuevo reporte'), h('p', {}, 'Seleccione el tipo de operativo:'),
     h('div', { class: 'tipos' }, cat.tipos.map((t) => h('button', { type: 'button', class: 'tipo', onclick: () => crearReporte(t).catch((e) => aviso(e.message, true)) },
       { establecimientos: '🏪', espacio: '🛒', cerros: '⛰️' }[t.clave], h('span', {}, t.nombre)))));

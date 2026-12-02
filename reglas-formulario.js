@@ -18,6 +18,13 @@ const fechaValida = (t) => {
 const horaValida = (t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(t || ''));
 const enLista = (lista, v) => (lista || []).includes(v);
 const unicos = (xs) => [...new Set((Array.isArray(xs) ? xs : []).map((x) => String(x)))];
+export const MAX_ACOMPANANTES = 4;
+// Una línea por actividad en la constancia de asistencia (la usan el celular y el PC).
+export function lineaActividad(tipo, a) {
+  if (tipo === 'establecimientos') return [a.nombre, a.direccion].filter(Boolean).join(' · ');
+  if (tipo === 'espacio') return [a.tramo, a.vendedores?.length ? `${a.vendedores.length} vendedor(es)` : null].filter(Boolean).join(' · ');
+  return [(a.poligonos || []).join(', '), a.observaciones].filter(Boolean).join(' · ');
+}
 export function uid() {
   const b = new Uint8Array(6);
   globalThis.crypto.getRandomValues(b);
@@ -39,6 +46,18 @@ export function validarFormulario(tipo, datos, cat) {
     entidades: unicos(g.entidades).filter((e) => enLista(cat.entidades, e)),
     poligonos: tipo === 'cerros' ? unicos(g.poligonos).filter((p) => POLIGONO[p]) : [],
   };
+  // Otros gestores que fueron al operativo (opcional): cada uno recibe su propia constancia de asistencia.
+  general.acompanantes = unicos(g.acompanantes).filter((x) => enLista(cat.gestoras, x) && x !== general.gestora).slice(0, MAX_ACOMPANANTES);
+  // Operativo de pólvora (temporada de fin de año): datos para el «Reporte diario pólvora» de la Secretaría de Gobierno.
+  if (g.polvora === 'si') {
+    general.polvora = 'si';
+    general.barrio = txt(g.barrio, 150);
+    general.polvora_kg = decimal(g.polvora_kg);
+    general.polvora_productos = largo(g.polvora_productos, 600);
+    general.licor = txt(g.licor, 100);
+    if (general.polvora_kg === null) errores.push('Pólvora: escriba la cantidad de pólvora incautada en kg (0 si no hubo incautación).');
+    else if (general.polvora_kg > 0 && !general.polvora_productos) errores.push('Pólvora: describa los productos pirotécnicos incautados.');
+  }
   if (!/^[0-9A-Za-z-]{2,30}$/.test(general.id_operativo)) errores.push('Datos generales: escriba el ID del operativo (números o letras, sin espacios).');
   if (!fechaValida(general.fecha)) errores.push('Datos generales: seleccione la fecha.');
   if (!horaValida(general.hora_inicio)) errores.push('Datos generales: seleccione la hora de inicio.');

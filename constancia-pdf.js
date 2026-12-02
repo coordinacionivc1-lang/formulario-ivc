@@ -95,7 +95,9 @@ const fechaHoraLarga = (d) => {
 // fecha, las horas, la gestora, el abogado, el resumen o la hora de firma, el código ya no coincide.
 export function codigoControl(c, firmado) {
   const g = c?.general || {};
-  const texto = [c?.tipo, g.id_operativo, g.fecha, g.hora_inicio, c?.cierre?.hora_fin, g.gestora, g.abogado, c?.cierre?.resumen, new Date(firmado).getTime()].map((x) => String(x ?? '')).join('|');
+  const texto = [c?.tipo, g.id_operativo, g.fecha, g.hora_inicio, c?.cierre?.hora_fin, g.gestora, g.abogado, c?.cierre?.resumen, new Date(firmado).getTime()].map((x) => String(x ?? '')).join('|')
+    // Solo cuando hay otros gestores o es la copia de un acompañante (las constancias anteriores conservan su código).
+    + ((g.acompanantes || []).length || c?.registradoPor ? `|${(g.acompanantes || []).join(',')}|${c?.registradoPor || ''}` : '');
   let h = 0xcbf29ce484222325n;
   for (const b of new TextEncoder().encode(texto)) h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn;
   const hex = h.toString(16).toUpperCase().padStart(16, '0');
@@ -215,6 +217,8 @@ export function constanciaPDF(c, { jpeg = null, generado = new Date() } = {}) {
   if (dur) fila('Duración aproximada', dur);
   fila('Abogado(a) responsable', g.abogado);
   fila('Gestor(a) que acompañó', g.gestora);
+  if ((g.acompanantes || []).length) fila('También acompañaron', g.acompanantes.join(', '));
+  if (c.registradoPor) fila('Reporte diligenciado por', c.registradoPor);
   fila('Acompañamiento', (g.entidades || []).join(', ') || 'Sin acompañamiento reportado');
   if (c.tipo === 'cerros' && (g.poligonos || []).length) fila('Polígonos', g.poligonos.join(', '));
 

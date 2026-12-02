@@ -138,3 +138,8 @@
 .form-ivc .constancia-info { min-width: 0; }
 .form-ivc .constancia-info .nota { margin: 1px 0; overflow-wrap: anywhere; }
 .form-ivc .constancia-fila button.azul { padding: 10px 12px; }
+
+/* Operativo de pólvora (v16) */
+.polvora { border-left: 4px solid #E8590C; }
+.polvora.marcada { background: #FFF4E6; }
+.polvora > label.opcion { display: inline-flex; margin-bottom: 8px; }

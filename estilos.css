@@ -448,3 +448,15 @@ details.realizados summary { cursor: pointer; color: var(--tinta-2); font-weight
 .alertas-activas ul { margin: 6px 0 0; padding-left: 18px; }
 .alertas-activas li { margin-bottom: 6px; }
 .alertas-activas .texto-alerta { white-space: pre-line; }
+
+/* ---------- Resumen pólvora ---------- */
+.op-polvora { border-left: 4px solid #E8590C; }
+.op-polvora > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.op-polvora.cancelada { opacity: .65; }
+.rejilla-polvora { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 12px; }
+.rejilla-polvora label { display: flex; flex-direction: column; gap: 3px; font-size: .85rem; font-weight: 600; }
+.rejilla-polvora label.ancho { grid-column: 1 / -1; }
+.rejilla-polvora input, .rejilla-polvora textarea { font-weight: 400; width: 100%; box-sizing: border-box; }
+.rejilla-polvora .del-aplicativo { color: #5b6273; background: #F3F4F7; }
+.rejilla-polvora .corregido { color: inherit; background: #FFF4E6; }
+.texto-whatsapp { white-space: pre-wrap; background: #ECE5DD; color: #111; border-radius: 8px; padding: 12px; font-size: .9rem; max-height: 520px; overflow: auto; }
